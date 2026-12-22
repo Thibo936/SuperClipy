@@ -1,0 +1,37 @@
+[package]
+name = "superclipy"
+version = "0.1.0"
+edition = "2021"
+description = "A clipboard history manager for Ubuntu (Wayland)"
+license = "Apache-2.0"
+
+[dependencies]
+# GUI
+gtk4 = { version = "0.9", features = ["v4_8"] }
+libadwaita = { version = "0.7", features = ["v1_5"] }
+
+# Clipboard (cross-platform + native Wayland data-control support)
+arboard = { version = "3", features = ["wayland-data-control"] }
+
+# System tray (StatusNotifierItem / AppIndicator)
+ksni = "0.2"
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Configuration
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "5"
+
+# Error handling & logging
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Image handling (PNG only to keep builds fast and compact)
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Hashing & utilities
+sha2 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
