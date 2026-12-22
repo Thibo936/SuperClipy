@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SuperClipy
+Comment=Gestionnaire d'historique de presse-papiers
+Exec=superclipy
+Icon=edit-paste
+Terminal=false
+Categories=Utility;GTK;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true
