@@ -1,29 +1,36 @@
 use anyhow::Result;
 use ksni::menu::{MenuItem, StandardItem};
 use ksni::{Category, ToolTip, Tray, TrayService};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use tracing::{error, info};
 
-use crate::clipboard::{set_clipboard_image, set_clipboard_text};
-use crate::storage::{ContentType, Storage};
+use crate::clipboard::ClipboardHandle;
+use crate::storage::{truncate_chars, Storage};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    TogglePopup,
+    OpenPrefs,
+    ClearUnpinned,
+    Quit,
+}
 
 pub struct SuperClipyTray {
     storage: Storage,
-    show_popup_requested: Arc<AtomicBool>,
-    quit_requested: Arc<AtomicBool>,
+    clipboard: ClipboardHandle,
+    action_tx: Sender<TrayAction>,
 }
 
 impl SuperClipyTray {
     pub fn new(
         storage: Storage,
-        show_popup_requested: Arc<AtomicBool>,
-        quit_requested: Arc<AtomicBool>,
+        clipboard: ClipboardHandle,
+        action_tx: Sender<TrayAction>,
     ) -> Self {
         Self {
             storage,
-            show_popup_requested,
-            quit_requested,
+            clipboard,
+            action_tx,
         }
     }
 }
@@ -55,7 +62,7 @@ impl Tray for SuperClipyTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        self.show_popup_requested.store(true, Ordering::SeqCst);
+        let _ = self.action_tx.send(TrayAction::TogglePopup);
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -63,10 +70,10 @@ impl Tray for SuperClipyTray {
 
         items.push(
             StandardItem {
-                label: "🔍 Rechercher…".to_string(),
+                label: "Afficher / Masquer".to_string(),
                 icon_name: "edit-find".to_string(),
                 activate: Box::new(|tray: &mut Self| {
-                    tray.show_popup_requested.store(true, Ordering::SeqCst);
+                    let _ = tray.action_tx.send(TrayAction::TogglePopup);
                 }),
                 ..Default::default()
             }
@@ -89,16 +96,31 @@ impl Tray for SuperClipyTray {
                 } else {
                     for entry in entries {
                         let pin_icon = if entry.pinned { "📌 " } else { "" };
-                        let label = format!("{}{}", pin_icon, truncate(&entry.preview(), 45));
+                        let label = format!("{pin_icon}{}", truncate_chars(&entry.preview(), 45));
                         let entry_id = entry.id;
                         let storage = self.storage.clone();
+                        let clipboard = self.clipboard.clone();
                         items.push(
                             StandardItem {
                                 label,
                                 activate: Box::new(move |_tray: &mut Self| {
-                                    if let Ok(entries) = storage.get_recent(200) {
-                                        if let Some(e) = entries.iter().find(|e| e.id == entry_id) {
-                                            copy_entry(e);
+                                    match storage.get_by_id(entry_id) {
+                                        Ok(Some(e)) => {
+                                            if let Err(err) = clipboard.copy_entry(&e) {
+                                                error!(
+                                                    "Failed to copy entry {} from tray: {}",
+                                                    entry_id, err
+                                                );
+                                            } else {
+                                                let _ = storage.touch_entry(entry_id);
+                                                info!("Copied entry {} from tray", entry_id);
+                                            }
+                                        }
+                                        Ok(None) => {
+                                            error!("Tray entry {} no longer exists", entry_id);
+                                        }
+                                        Err(err) => {
+                                            error!("Failed to load entry {}: {}", entry_id, err);
                                         }
                                     }
                                 }),
@@ -118,10 +140,34 @@ impl Tray for SuperClipyTray {
 
         items.push(
             StandardItem {
+                label: "Préférences…".to_string(),
+                icon_name: "preferences-system".to_string(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.action_tx.send(TrayAction::OpenPrefs);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        items.push(
+            StandardItem {
+                label: "Vider l'historique".to_string(),
+                icon_name: "edit-clear-all".to_string(),
+                activate: Box::new(|tray: &mut Self| {
+                    let _ = tray.action_tx.send(TrayAction::ClearUnpinned);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+
+        items.push(
+            StandardItem {
                 label: "Quitter".to_string(),
                 icon_name: "application-exit".to_string(),
                 activate: Box::new(|tray: &mut Self| {
-                    tray.quit_requested.store(true, Ordering::SeqCst);
+                    let _ = tray.action_tx.send(TrayAction::Quit);
                 }),
                 ..Default::default()
             }
@@ -132,44 +178,12 @@ impl Tray for SuperClipyTray {
     }
 }
 
-fn copy_entry(entry: &crate::storage::ClipboardEntry) {
-    match entry.content_type {
-        ContentType::Text => {
-            if let Err(e) = set_clipboard_text(&entry.content) {
-                error!("Failed to copy text: {}", e);
-            } else {
-                info!("Copied entry {} to clipboard", entry.id);
-            }
-        }
-        ContentType::Image => {
-            if let Some(ref data) = entry.image_data {
-                if let Err(e) = set_clipboard_image(data.clone()) {
-                    error!("Failed to copy image: {}", e);
-                }
-            }
-        }
-        ContentType::File => {
-            if let Err(e) = set_clipboard_text(&entry.content) {
-                error!("Failed to copy file path: {}", e);
-            }
-        }
-    }
-}
-
-fn truncate(s: &str, max_len: usize) -> String {
-    if s.chars().count() <= max_len {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(max_len).collect::<String>())
-    }
-}
-
 pub fn spawn_tray(
     storage: Storage,
-    show_popup_requested: Arc<AtomicBool>,
-    quit_requested: Arc<AtomicBool>,
+    clipboard: ClipboardHandle,
+    action_tx: Sender<TrayAction>,
 ) -> Result<ksni::Handle<SuperClipyTray>> {
-    let tray = SuperClipyTray::new(storage, show_popup_requested, quit_requested);
+    let tray = SuperClipyTray::new(storage, clipboard, action_tx);
     let service = TrayService::new(tray);
     let handle = service.handle();
     service.spawn();
